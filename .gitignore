@@ -1,0 +1,12 @@
+# Generated certificates
+certs/
+*.srl
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+*~
+
+# OpenShell CLI config (contains private keys)
+.openshell/
