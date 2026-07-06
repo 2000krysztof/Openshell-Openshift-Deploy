@@ -1,52 +1,41 @@
-# OpenShell Kubernetes Quick Start
+# OpenShell OpenShift Quick Start
 
 ## Prerequisites
 
-✅ Kubernetes cluster (1.29+)  
-✅ `kubectl` configured  
+✅ OpenShift 4.x cluster  
+✅ `oc` CLI configured and logged in  
 ✅ `openssl` installed  
+✅ `openshell` CLI installed  
 ✅ Cluster admin access  
 
-## Deploy in 3 Steps
+## Deploy in 1 Step
 
-### 1. Install Agent Sandbox Controller
-
-```bash
-kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/manifest.yaml
-```
-
-Wait for it to be ready:
-```bash
-kubectl -n agent-sandbox-system get pods
-```
-
-### 2. Deploy OpenShell
+### One-Command Deployment
 
 ```bash
 cd scripts
-./deploy.sh
+./deploy-all.sh
 ```
 
 This will:
-- Generate TLS certificates
+- Install Agent Sandbox CRDs and controller
+- Generate TLS certificates with auto-detected route hostname
 - Create the `openshell` namespace
 - Deploy the gateway with all required resources
-- Wait for everything to be ready
+- Create OpenShift SecurityContextConstraints (SCC)
+- Create OpenShift Route
+- Wait for route to propagate
+- Add gateway to your OpenShell CLI with mTLS
+- Setup local CLI certificates
 
-### 3. Connect and Test
+### Test the Deployment
 
-In one terminal:
 ```bash
-kubectl -n openshell port-forward svc/openshell 8443:8443
-```
-
-In another terminal:
-```bash
-# Add the gateway
-openshell gateway add k8s --url https://localhost:8443
-
 # Create a sandbox
 openshell sandbox create test
+
+# List sandboxes
+openshell sandbox list
 
 # Connect to it
 openshell sandbox connect test
@@ -56,13 +45,22 @@ openshell sandbox connect test
 
 ```bash
 # Check gateway
-kubectl -n openshell get pods
+oc -n openshell get pods
+
+# Check route
+oc -n openshell get route
+
+# Check SCC
+oc get scc openshell-sandbox-scc
 
 # Check secrets
-kubectl -n openshell get secrets
+oc -n openshell get secrets
 
 # View logs
-kubectl -n openshell logs -f -l app.kubernetes.io/name=openshell
+oc -n openshell logs -f -l app.kubernetes.io/name=openshell
+
+# Check gateway configuration
+openshell gateway list
 ```
 
 ## Cleanup

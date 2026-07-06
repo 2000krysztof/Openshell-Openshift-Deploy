@@ -1,13 +1,13 @@
-# OpenShell Kubernetes Deployment
+# OpenShell OpenShift Deployment
 
-This directory contains YAML manifests and scripts to deploy OpenShell to a Kubernetes cluster with TLS enabled.
+This directory contains YAML manifests and scripts to deploy OpenShell to an **OpenShift** cluster with TLS enabled.
 
 ## Quick Start
 
 ### Prerequisites
 
-- Kubernetes cluster (1.29+) or OpenShift 4.x with RBAC enabled
-- `kubectl` or `oc` CLI configured to access your cluster
+- OpenShift 4.x cluster with RBAC enabled
+- `oc` CLI configured and logged into your cluster
 - `openssl` installed (for certificate generation)
 - `openshell` CLI installed (for connecting to the gateway)
 - Cluster admin access or sufficient RBAC permissions
@@ -24,30 +24,32 @@ This script will:
 1. Install Agent Sandbox CRDs and controller (if needed)
 2. Generate TLS certificates with auto-detected route hostname
 3. Deploy gateway to the `openshell` namespace
-4. Create OpenShift Route (if on OpenShift)
-5. Setup local CLI certificates
-6. Add gateway to your OpenShell CLI
+4. **Create OpenShift SecurityContextConstraints (SCC)**
+5. **Create OpenShift Route**
+6. Wait for route to propagate
+7. Add gateway to your OpenShell CLI with mTLS
+8. Setup local CLI certificates
 
 ### Manual Deploy (Step-by-Step)
 
 If you prefer manual control:
 
 ```bash
-# 1. Deploy to cluster
+# 1. Deploy to OpenShift cluster
 cd scripts
 ./deploy.sh
 
-# 2. Setup local CLI certificates
-./setup-local-cli.sh
-
-# 3. Add gateway to CLI
-# For OpenShift (with route):
+# 2. Get the route hostname
 ROUTE_HOST=$(oc get route openshell -n openshell -o jsonpath='{.spec.host}')
+
+# 3. Wait for route to propagate (optional but recommended)
+sleep 5
+
+# 4. Add gateway to CLI
 openshell gateway add https://$ROUTE_HOST --name k8s --local
 
-# For Kubernetes (with port-forward):
-kubectl -n openshell port-forward svc/openshell 8443:8443 &
-openshell gateway add https://localhost:8443 --name k8s --local
+# 5. Setup local CLI certificates (after adding gateway)
+./setup-local-cli.sh k8s
 ```
 
 ### Connect to the Gateway
@@ -67,30 +69,19 @@ openshell sandbox connect test
 
 ### Manual Connection (if not using deploy-all.sh)
 
-**For OpenShift (with Route):**
 ```bash
 # Get route hostname
 ROUTE_HOST=$(oc get route openshell -n openshell -o jsonpath='{.spec.host}')
 
-# Setup local certificates
-cd scripts
-./setup-local-cli.sh
+# Wait for route to propagate
+sleep 5
 
 # Add gateway
 openshell gateway add https://$ROUTE_HOST --name k8s --local
-```
 
-**For Kubernetes (with port-forward):**
-```bash
-# Port-forward to the gateway
-kubectl -n openshell port-forward svc/openshell 8443:8443 &
-
-# Setup local certificates
+# Setup local mTLS certificates
 cd scripts
-./setup-local-cli.sh
-
-# Add gateway
-openshell gateway add https://localhost:8443 --name k8s --local
+./setup-local-cli.sh k8s
 ```
 
 **Note on Self-Signed Certificates:**
@@ -108,17 +99,21 @@ For production deployments, consider using:
 
 ```
 openshellDeployment/
-├── manifests/              # Kubernetes YAML manifests
+├── manifests/              # OpenShift YAML manifests
 │   ├── 00-namespace.yaml          # Namespace definition
 │   ├── 01-agent-sandbox-prereq.yaml  # Reference for prerequisites
 │   ├── 02-rbac.yaml               # RBAC (ServiceAccounts, Roles, Bindings)
 │   ├── 03-pki-secrets.yaml        # Placeholder (secrets created by script)
 │   ├── 04-configmap.yaml          # Gateway configuration
 │   ├── 05-gateway-statefulset.yaml  # Gateway StatefulSet
-│   └── 06-service.yaml            # Gateway Service
+│   ├── 06-service.yaml            # Gateway Service
+│   ├── 07-route.yaml              # OpenShift Route
+│   └── 08-openshell-scc.yaml      # SecurityContextConstraints (OpenShift)
 ├── scripts/                # Deployment automation scripts
 │   ├── deploy.sh          # Main deployment script
+│   ├── deploy-all.sh      # Full automated deployment
 │   ├── generate-certs.sh  # Certificate generation script
+│   ├── setup-local-cli.sh # Local CLI mTLS setup
 │   └── cleanup.sh         # Cleanup script
 ├── values/                 # Configuration values
 │   └── deployment-config.env  # Environment variables for deployment
@@ -321,10 +316,12 @@ cd scripts
 ```
 
 This will:
-1. Delete the `openshell` namespace (cascades to all resources)
-2. Delete cluster-scoped RBAC resources
-3. Optionally remove the Agent Sandbox controller
-4. Optionally remove generated certificates
+1. Remove the gateway from your OpenShell CLI configuration
+2. Delete the `openshell` namespace (cascades to all resources)
+3. Delete cluster-scoped RBAC resources (ClusterRole, ClusterRoleBinding)
+4. Optionally remove the Agent Sandbox controller
+5. Optionally remove generated certificates from `certs/` directory
+6. Optionally remove local CLI configuration from `~/.config/openshell/gateways/k8s/`
 
 ## Advanced Scenarios
 

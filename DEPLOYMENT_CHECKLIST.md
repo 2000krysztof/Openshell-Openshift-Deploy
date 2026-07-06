@@ -1,12 +1,13 @@
-# OpenShell Kubernetes Deployment Checklist
+# OpenShell OpenShift Deployment Checklist
 
-This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS using YAML manifests and a deployment script.
+This checklist outlines the steps to deploy OpenShell to OpenShift with TLS using YAML manifests and automated deployment scripts.
 
 ## Prerequisites
 
-- [ ] **Kubernetes cluster** (1.29+) with RBAC enabled
-- [ ] **kubectl** configured to access your cluster
-- [ ] **Helm 3.x** installed (for templating, not required at runtime)
+- [ ] **OpenShift 4.x cluster** with RBAC enabled
+- [ ] **oc CLI** configured and logged into your cluster
+- [ ] **openshell CLI** installed
+- [ ] **openssl** installed (for certificate generation)
 - [ ] Cluster admin access or sufficient RBAC permissions
 
 ---
@@ -14,7 +15,7 @@ This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS usi
 ## Phase 1: Preparation
 
 ### 1.1 Directory Structure
-- [ ] Create directory structure:
+- [ ] Verify directory structure:
   ```
   openshellDeployment/
   ├── manifests/
@@ -24,11 +25,15 @@ This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS usi
   │   ├── 03-pki-secrets.yaml
   │   ├── 04-configmap.yaml
   │   ├── 05-gateway-statefulset.yaml
-  │   └── 06-service.yaml
+  │   ├── 06-service.yaml
+  │   ├── 07-route.yaml              # OpenShift Route
+  │   └── 08-openshell-scc.yaml      # SecurityContextConstraints
   ├── scripts/
-  │   ├── deploy.sh
-  │   ├── generate-certs.sh
-  │   └── cleanup.sh
+  │   ├── deploy.sh                   # Cluster deployment
+  │   ├── deploy-all.sh               # Full automated deployment
+  │   ├── generate-certs.sh           # Certificate generation
+  │   ├── setup-local-cli.sh          # Local mTLS setup
+  │   └── cleanup.sh                  # Cleanup
   ├── values/
   │   └── deployment-config.env
   └── README.md
@@ -175,21 +180,32 @@ This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS usi
 
 ## Phase 8: Deployment Automation
 
-### 8.1 Deployment Script
-- [ ] Create `deploy.sh` script that:
-  - [ ] Checks prerequisites (kubectl, cluster access)
-  - [ ] Validates agent-sandbox controller is running
-  - [ ] Generates PKI (if not exists)
+### 8.1 Automated Deployment (Recommended)
+- [ ] Run `deploy-all.sh` script which:
+  - [ ] Checks prerequisites (oc, cluster access)
+  - [ ] Validates/installs agent-sandbox controller
+  - [ ] Generates PKI with auto-detected route hostname
   - [ ] Creates namespace
-  - [ ] Applies manifests in order
+  - [ ] Applies all manifests including SCC and Route
   - [ ] Waits for gateway to be ready
-  - [ ] Shows connection instructions
+  - [ ] Extracts route hostname
+  - [ ] Waits for route to propagate (5 seconds)
+  - [ ] Adds gateway to openshell CLI
+  - [ ] Sets up local mTLS certificates
 
-### 8.2 Cleanup Script
-- [ ] Create `cleanup.sh` script that:
-  - [ ] Deletes namespace
+### 8.2 Manual Deployment
+- [ ] Run `deploy.sh` script for cluster deployment only
+- [ ] Manually extract route and configure gateway
+- [ ] Run `setup-local-cli.sh` for mTLS certificates
+
+### 8.3 Cleanup Script
+- [ ] Run `cleanup.sh` script which:
+  - [ ] Removes gateway from openshell CLI
+  - [ ] Deletes namespace (cascades to all resources)
+  - [ ] Deletes cluster-scoped RBAC resources
   - [ ] Optionally removes agent-sandbox controller
-  - [ ] Cleans up generated certificates
+  - [ ] Optionally removes generated certificates
+  - [ ] Optionally removes local CLI configuration
 
 ---
 
@@ -218,14 +234,10 @@ This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS usi
   kubectl -n openshell logs -l app=openshell
   ```
 
-### 9.2 Connectivity Test
-- [ ] Port-forward to gateway:
+### 9.2 Connectivity Test (Automated by deploy-all.sh)
+- [ ] Verify gateway is configured:
   ```bash
-  kubectl -n openshell port-forward svc/openshell 8443:8443
-  ```
-- [ ] Configure CLI to connect:
-  ```bash
-  openshell gateway add k8s --url https://localhost:8443 --skip-verify
+  openshell gateway list
   ```
 - [ ] Create a test sandbox:
   ```bash
@@ -233,11 +245,15 @@ This checklist outlines the steps to deploy OpenShell to Kubernetes with TLS usi
   ```
 - [ ] Verify sandbox pod is created:
   ```bash
-  kubectl -n openshell get pods -l openshell.io/sandbox-id
+  oc -n openshell get pods -l openshell.io/sandbox-id
   ```
 - [ ] Connect to sandbox:
   ```bash
   openshell sandbox connect test
+  ```
+- [ ] Verify route is accessible:
+  ```bash
+  oc -n openshell get route openshell
   ```
 
 ---
