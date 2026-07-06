@@ -15,6 +15,7 @@ if [[ -f "${VALUES_DIR}/deployment-config.env" ]]; then
 fi
 
 NAMESPACE="${OPENSHELL_NAMESPACE:-openshell}"
+GATEWAY_NAME="${OPENSHELL_GATEWAY_NAME:-k8s}"
 
 # Colors for output
 RED='\033[0;31m'
@@ -50,6 +51,12 @@ echo
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     log_info "Cleanup cancelled"
     exit 0
+fi
+
+# Remove gateway from CLI
+if command -v openshell &> /dev/null; then
+    log_step "Removing gateway '${GATEWAY_NAME}' from openshell CLI..."
+    openshell gateway remove "${GATEWAY_NAME}" 2>/dev/null || log_warn "Gateway '${GATEWAY_NAME}' not found in CLI"
 fi
 
 # Delete namespace (this cascades to all resources)

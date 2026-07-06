@@ -185,11 +185,13 @@ apply_manifests() {
     kubectl apply -f "${MANIFESTS_DIR}/06-service.yaml"
     log_info "Service created"
 
-    # Apply Route (OpenShift only)
-    if kubectl api-resources | grep -q "routes.route.openshift.io"; then
-        kubectl apply -f "${MANIFESTS_DIR}/07-route.yaml"
-        log_info "Route created"
-    fi
+    # Apply SCC (OpenShift)
+    kubectl apply -f "${MANIFESTS_DIR}/08-openshell-scc.yaml"
+    log_info "SecurityContextConstraints created"
+
+    # Apply Route (OpenShift)
+    kubectl apply -f "${MANIFESTS_DIR}/07-route.yaml"
+    log_info "Route created"
 }
 
 # Wait for gateway to be ready

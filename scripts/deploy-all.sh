@@ -30,10 +30,6 @@ main() {
     log_step "Deploying to Kubernetes..."
     bash "${SCRIPT_DIR}/deploy.sh"
 
-    # Setup local CLI
-    log_step "Setting up local CLI certificates..."
-    bash "${SCRIPT_DIR}/setup-local-cli.sh" "${GATEWAY_NAME}"
-
     # Get route hostname
     ROUTE_HOST=""
     if command -v oc &> /dev/null; then
@@ -42,9 +38,17 @@ main() {
 
     # Add gateway
     if [ -n "${ROUTE_HOST}" ]; then
+        # Wait for route to propagate
+        log_step "Waiting for route to propagate..."
+        sleep 5
+
         log_step "Adding gateway to CLI..."
         openshell gateway remove "${GATEWAY_NAME}" 2>/dev/null || true
         openshell gateway add "https://${ROUTE_HOST}" --name "${GATEWAY_NAME}" --local
+
+        # Setup local CLI certificates after gateway is added
+        log_step "Setting up local CLI certificates..."
+        bash "${SCRIPT_DIR}/setup-local-cli.sh" "${GATEWAY_NAME}"
 
         echo ""
         log_info "✓ Deployment complete!"
