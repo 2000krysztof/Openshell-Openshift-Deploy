@@ -1,75 +1,96 @@
-# OpenShell OpenShift Quick Start
+# OpenShell Quickstart
+
+Get OpenShell running on Kubernetes/OpenShift in 5 minutes.
 
 ## Prerequisites
 
-✅ OpenShift 4.x cluster  
-✅ `oc` CLI configured and logged in  
-✅ `openssl` installed  
+✅ Kubernetes or OpenShift cluster access  
+✅ `helm` installed  
+✅ `kubectl` or `oc` CLI installed and configured  
 ✅ `openshell` CLI installed  
-✅ Cluster admin access  
 
-## Deploy in 1 Step
-
-### One-Command Deployment
+## Deploy
 
 ```bash
-cd scripts
-./deploy-all.sh
+./scripts/deploy.sh
 ```
 
-This will:
-- Install Agent Sandbox CRDs and controller
-- Generate TLS certificates with auto-detected route hostname
-- Create the `openshell` namespace
-- Deploy the gateway with all required resources
-- Create OpenShift SecurityContextConstraints (SCC)
-- Create OpenShift Route
-- Wait for route to propagate
-- Add gateway to your OpenShell CLI with mTLS
-- Setup local CLI certificates
+Wait for completion (2-3 minutes).
 
-### Test the Deployment
+## Verify
 
 ```bash
-# Create a sandbox
-openshell sandbox create test
-
-# List sandboxes
+openshell status
 openshell sandbox list
-
-# Connect to it
-openshell sandbox connect test
 ```
 
-## Verify Deployment
+## Create Sandbox
 
 ```bash
-# Check gateway
-oc -n openshell get pods
+openshell sandbox create --name test
+```
 
-# Check route
-oc -n openshell get route
+## Grant Network Access
 
-# Check SCC
-oc get scc openshell-sandbox-scc
+Sandboxes have no network access by default. Grant permissions:
 
-# Check secrets
-oc -n openshell get secrets
+```bash
+# Allow curl to Google
+openshell policy update test \
+  --add-endpoint google.com:443:read-only:rest:enforce \
+  --binary /usr/bin/curl \
+  --wait
+```
 
-# View logs
-oc -n openshell logs -f -l app.kubernetes.io/name=openshell
+## Test
 
-# Check gateway configuration
-openshell gateway list
+```bash
+# SSH to sandbox
+openshell sandbox ssh test
+
+# Inside sandbox, try:
+curl https://google.com
+```
+
+You should see the Google homepage HTML.
+
+## Common Policies
+
+```bash
+# GitHub API access
+openshell policy update test \
+  --add-endpoint api.github.com:443:read-only:rest:enforce \
+  --binary /usr/bin/curl \
+  --wait
+
+# Multiple endpoints
+openshell policy update test \
+  --add-endpoint github.com:443:read-only:rest:enforce --binary /usr/bin/curl \
+  --add-endpoint npmjs.com:443:read-only:rest:enforce --binary /usr/bin/npm \
+  --wait
 ```
 
 ## Cleanup
 
 ```bash
-cd scripts
-./cleanup.sh
+./scripts/cleanup.sh
 ```
 
-## Need Help?
+## Next Steps
 
-See [README.md](README.md) for detailed documentation, configuration options, and troubleshooting.
+- See [README.md](README.md) for full documentation
+- Check [policies/](policies/) for example policy files
+- See [BUILDING_IMAGES.md](BUILDING_IMAGES.md) for custom image builds
+
+## Troubleshooting
+
+```bash
+# Check pods
+kubectl get pods -n openshell
+
+# View logs
+kubectl logs -n openshell -l app.kubernetes.io/name=openshell
+
+# Check route (OpenShift)
+oc get route openshell -n openshell
+```

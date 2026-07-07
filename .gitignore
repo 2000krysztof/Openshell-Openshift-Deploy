@@ -2,6 +2,9 @@
 certs/
 *.srl
 
+# Deployment configuration (may contain custom images/credentials)
+values/deployment-config.env
+
 # Temporary files
 *.tmp
 *.bak

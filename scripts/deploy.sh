@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
+# OpenShell deployment using Helm (based on OpenShift quick reference guide)
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-MANIFESTS_DIR="${PROJECT_DIR}/manifests"
-CERTS_DIR="${PROJECT_DIR}/certs"
 VALUES_DIR="${PROJECT_DIR}/values"
 
 # Source configuration if it exists
@@ -18,16 +15,15 @@ fi
 
 # Configuration with defaults
 NAMESPACE="${OPENSHELL_NAMESPACE:-openshell}"
-GATEWAY_IMAGE="${OPENSHELL_GATEWAY_IMAGE:-ghcr.io/nvidia/openshell/gateway:latest}"
-SANDBOX_IMAGE="${OPENSHELL_SANDBOX_IMAGE:-ghcr.io/nvidia/openshell/sandbox:latest}"
-SUPERVISOR_IMAGE="${OPENSHELL_SUPERVISOR_IMAGE:-ghcr.io/nvidia/openshell/supervisor:latest}"
+GATEWAY_NAME="${OPENSHELL_GATEWAY_NAME:-k8s}"
+HELM_VERSION="${OPENSHELL_HELM_VERSION:-0.0.73}"
 
-# Colors for output
+# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 log_info() {
     echo -e "${GREEN}[INFO]${NC} $*"
@@ -49,207 +45,246 @@ log_step() {
 check_prerequisites() {
     log_step "Checking prerequisites..."
 
-    # Check kubectl
-    if ! command -v kubectl &> /dev/null; then
-        log_error "kubectl is not installed. Please install it and try again."
+    # Check oc/kubectl
+    if command -v oc &> /dev/null; then
+        KUBECTL_CMD="oc"
+        log_info "Using OpenShift CLI (oc)"
+    elif command -v kubectl &> /dev/null; then
+        KUBECTL_CMD="kubectl"
+        log_info "Using kubectl"
+    else
+        log_error "Neither oc nor kubectl is installed. Please install one and try again."
+        exit 1
+    fi
+
+    # Check helm
+    if ! command -v helm &> /dev/null; then
+        log_error "Helm is not installed. Please install it and try again."
         exit 1
     fi
 
     # Check cluster connectivity
-    if ! kubectl cluster-info &> /dev/null; then
-        log_error "Cannot connect to Kubernetes cluster. Please check your kubeconfig."
+    if ! ${KUBECTL_CMD} cluster-info &> /dev/null; then
+        log_error "Cannot connect to cluster. Please check your kubeconfig."
         exit 1
     fi
 
-    log_info "kubectl: $(kubectl version --client --short 2>/dev/null || kubectl version --client)"
-    log_info "Cluster: $(kubectl cluster-info | head -1)"
+    log_info "Cluster: $(${KUBECTL_CMD} cluster-info | head -1)"
 }
 
-# Install or verify agent-sandbox controller
+# Create namespace and setup permissions
+setup_namespace() {
+    log_step "Setting up namespace..."
+
+    # Create namespace
+    ${KUBECTL_CMD} create namespace "${NAMESPACE}" --dry-run=client -o yaml | ${KUBECTL_CMD} apply -f -
+    log_info "Namespace ${NAMESPACE} created/verified"
+
+    # Add SCC permissions for OpenShift
+    if [[ "${KUBECTL_CMD}" == "oc" ]]; then
+        log_info "Adding SCC permissions for OpenShift..."
+        oc adm policy add-scc-to-user privileged -z openshell-sandbox -n "${NAMESPACE}" 2>/dev/null || true
+    fi
+}
+
+# Install OpenShell via Helm
+install_helm() {
+    log_step "Installing OpenShell via Helm..."
+
+    # Detect route hostname for certificate SANs (OpenShift)
+    HELM_EXTRA_ARGS=""
+    if [[ "${KUBECTL_CMD}" == "oc" ]]; then
+        # Get the ingress domain
+        INGRESS_DOMAIN=$(oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}' 2>/dev/null || true)
+        if [[ -n "${INGRESS_DOMAIN}" ]]; then
+            ROUTE_HOSTNAME="openshell-${NAMESPACE}.${INGRESS_DOMAIN}"
+            log_info "Adding route hostname to certificate SANs: ${ROUTE_HOSTNAME}"
+            HELM_EXTRA_ARGS="--set pkiInitJob.serverDnsNames[0]=${ROUTE_HOSTNAME}"
+        fi
+    fi
+
+    # Add custom image overrides if specified
+    if [[ -n "${OPENSHELL_GATEWAY_IMAGE:-}" ]]; then
+        log_info "Using custom gateway image: ${OPENSHELL_GATEWAY_IMAGE}"
+        HELM_EXTRA_ARGS="${HELM_EXTRA_ARGS} --set image.repository=$(echo ${OPENSHELL_GATEWAY_IMAGE} | cut -d: -f1) --set image.tag=$(echo ${OPENSHELL_GATEWAY_IMAGE} | cut -d: -f2)"
+    fi
+
+    if [[ -n "${OPENSHELL_SUPERVISOR_IMAGE:-}" ]]; then
+        log_info "Using custom supervisor image: ${OPENSHELL_SUPERVISOR_IMAGE}"
+        HELM_EXTRA_ARGS="${HELM_EXTRA_ARGS} --set supervisor.image.repository=$(echo ${OPENSHELL_SUPERVISOR_IMAGE} | cut -d: -f1) --set supervisor.image.tag=$(echo ${OPENSHELL_SUPERVISOR_IMAGE} | cut -d: -f2)"
+    fi
+
+    if [[ -n "${OPENSHELL_SANDBOX_IMAGE:-}" ]]; then
+        log_info "Using custom sandbox image: ${OPENSHELL_SANDBOX_IMAGE}"
+        HELM_EXTRA_ARGS="${HELM_EXTRA_ARGS} --set sandboxImage=${OPENSHELL_SANDBOX_IMAGE}"
+    fi
+
+    # Check if already installed
+    if helm list -n "${NAMESPACE}" | grep -q "^openshell"; then
+        log_info "OpenShell already installed, upgrading..."
+        helm upgrade openshell oci://ghcr.io/nvidia/openshell/helm-chart \
+            --version "${HELM_VERSION}" \
+            --namespace "${NAMESPACE}" \
+            --set podSecurityContext.fsGroup=null \
+            --set securityContext.runAsUser=null \
+            --set server.auth.allowUnauthenticatedUsers=true \
+            ${HELM_EXTRA_ARGS}
+    else
+        log_info "Installing OpenShell..."
+        helm install openshell oci://ghcr.io/nvidia/openshell/helm-chart \
+            --version "${HELM_VERSION}" \
+            --namespace "${NAMESPACE}" \
+            --set podSecurityContext.fsGroup=null \
+            --set securityContext.runAsUser=null \
+            --set server.auth.allowUnauthenticatedUsers=true \
+            ${HELM_EXTRA_ARGS}
+    fi
+
+    log_info "OpenShell installed successfully"
+}
+
+# Wait for deployment
+wait_for_deployment() {
+    log_step "Waiting for OpenShell to be ready..."
+
+    ${KUBECTL_CMD} -n "${NAMESPACE}" rollout status statefulset/openshell --timeout=300s
+
+    log_info "OpenShell is ready!"
+}
+
+# Create OpenShift route
+create_route() {
+    log_step "Creating OpenShift route..."
+
+    if [[ "${KUBECTL_CMD}" == "oc" ]]; then
+        # Create route pointing to port 8080 (Helm's default)
+        cat <<EOF | ${KUBECTL_CMD} apply -f -
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: openshell
+  namespace: ${NAMESPACE}
+spec:
+  to:
+    kind: Service
+    name: openshell
+  port:
+    targetPort: grpc
+  tls:
+    termination: passthrough
+EOF
+        log_info "Route created"
+
+        # Wait a moment for route to propagate
+        sleep 2
+    else
+        log_info "Not on OpenShift, skipping route creation"
+    fi
+}
+
+# Install Agent Sandbox CRD
 install_agent_sandbox() {
-    log_step "Checking Agent Sandbox controller..."
+    log_step "Installing Agent Sandbox CRD..."
 
-    # Check if CRD exists
-    if ! kubectl get crd sandboxes.agents.x-k8s.io &> /dev/null; then
-        log_info "Agent Sandbox CRD not found. Installing..."
-
-        # Check if we have permissions to install CRDs
-        if ! kubectl auth can-i create customresourcedefinitions &> /dev/null; then
-            log_error "Insufficient permissions to install Agent Sandbox CRD"
-            log_error "You need cluster-admin permissions or ask your administrator to run:"
-            log_error "  kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/manifest.yaml"
-            exit 1
-        fi
-
-        # Install the Agent Sandbox controller
-        log_info "Installing Agent Sandbox controller from upstream..."
-        if ! kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/manifest.yaml; then
-            log_error "Failed to install Agent Sandbox controller"
-            exit 1
-        fi
-
-        log_info "Agent Sandbox controller installed successfully"
-
-        # Wait for controller to be ready
-        log_info "Waiting for Agent Sandbox controller to be ready..."
-        kubectl -n agent-sandbox-system wait --for=condition=available deployment -l app=agent-sandbox-controller --timeout=120s || {
-            log_warn "Controller may still be starting. Checking pod status..."
-            kubectl -n agent-sandbox-system get pods -l app=agent-sandbox-controller
-        }
-    else
+    if kubectl get crd sandboxes.agents.x-k8s.io &> /dev/null; then
         log_info "Agent Sandbox CRD already installed"
+        return
     fi
 
-    # Check if controller is running
-    if ! kubectl -n agent-sandbox-system get pods -l app=agent-sandbox-controller &> /dev/null; then
-        log_warn "Agent Sandbox controller pods not found in agent-sandbox-system namespace"
-        log_warn "The controller may still be starting up"
-    else
-        local controller_status
-        controller_status=$(kubectl -n agent-sandbox-system get pods -l app=agent-sandbox-controller -o jsonpath='{.items[0].status.phase}' 2>/dev/null || echo "Unknown")
-        log_info "Agent Sandbox controller status: ${controller_status}"
-    fi
+    log_info "Installing Agent Sandbox controller..."
+    kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/manifest.yaml
+
+    # Wait for controller to be ready
+    log_info "Waiting for Agent Sandbox controller..."
+    kubectl -n agent-sandbox-system wait --for=condition=available deployment -l app=agent-sandbox-controller --timeout=120s || {
+        log_warn "Controller may still be starting. Checking pod status..."
+        kubectl -n agent-sandbox-system get pods -l app=agent-sandbox-controller
+    }
+
+    log_info "Agent Sandbox CRD installed"
 }
 
-# Generate certificates if they don't exist
-generate_certificates() {
-    log_step "Checking certificates..."
+# Setup CLI configuration
+setup_cli() {
+    log_step "Setting up CLI configuration..."
 
-    if [[ -f "${CERTS_DIR}/server.crt" ]] && [[ -f "${CERTS_DIR}/server.key" ]]; then
-        log_info "Certificates already exist in ${CERTS_DIR}"
-        read -p "Regenerate certificates? (y/N) " -n 1 -r
-        echo
-        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-            log_info "Using existing certificates"
-            return
+    # Get route hostname (OpenShift) or use port-forward (vanilla K8s)
+    GATEWAY_URL=""
+    if [[ "${KUBECTL_CMD}" == "oc" ]]; then
+        ROUTE_HOST=$(oc get route openshell -n "${NAMESPACE}" -o jsonpath='{.spec.host}' 2>/dev/null || true)
+        if [[ -n "${ROUTE_HOST}" ]]; then
+            GATEWAY_URL="https://${ROUTE_HOST}"
+            log_info "Using OpenShift route: ${ROUTE_HOST}"
         fi
     fi
 
-    log_info "Generating certificates..."
-    bash "${SCRIPT_DIR}/generate-certs.sh"
-}
-
-# Create namespace
-create_namespace() {
-    log_step "Creating namespace..."
-
-    if kubectl get namespace "${NAMESPACE}" &> /dev/null; then
-        log_info "Namespace ${NAMESPACE} already exists"
-    else
-        kubectl apply -f "${MANIFESTS_DIR}/00-namespace.yaml"
-        log_info "Namespace ${NAMESPACE} created"
+    # Fallback to localhost (assumes port-forward)
+    if [[ -z "${GATEWAY_URL}" ]]; then
+        GATEWAY_URL="https://127.0.0.1:8080"
+        log_warn "No route found. Use port-forward to access gateway:"
+        log_warn "  ${KUBECTL_CMD} -n ${NAMESPACE} port-forward svc/openshell 8080:8080"
     fi
+
+    # Remove existing gateway if present
+    openshell gateway remove "${GATEWAY_NAME}" 2>/dev/null || true
+
+    # Add gateway
+    log_info "Adding gateway to CLI..."
+    openshell gateway add "${GATEWAY_URL}" --local --name "${GATEWAY_NAME}"
+
+    # Extract TLS certificates from Kubernetes secrets
+    log_info "Extracting TLS certificates..."
+    CLI_CONFIG_DIR="${HOME}/.config/openshell/gateways/${GATEWAY_NAME}"
+    MTLS_DIR="${CLI_CONFIG_DIR}/mtls"
+
+    mkdir -p "${MTLS_DIR}"
+
+    ${KUBECTL_CMD} -n "${NAMESPACE}" get secret openshell-client-tls \
+        -o jsonpath='{.data.ca\.crt}' | base64 -d > "${MTLS_DIR}/ca.crt"
+
+    ${KUBECTL_CMD} -n "${NAMESPACE}" get secret openshell-client-tls \
+        -o jsonpath='{.data.tls\.crt}' | base64 -d > "${MTLS_DIR}/tls.crt"
+
+    ${KUBECTL_CMD} -n "${NAMESPACE}" get secret openshell-client-tls \
+        -o jsonpath='{.data.tls\.key}' | base64 -d > "${MTLS_DIR}/tls.key"
+
+    chmod 600 "${MTLS_DIR}/tls.key"
+
+    log_info "CLI configured successfully"
 }
 
-# Create PKI secrets
-create_pki_secrets() {
-    log_step "Creating PKI secrets..."
-
-    # Server TLS secret with CA certificate included for client trust
-    kubectl -n "${NAMESPACE}" create secret generic openshell-server-tls \
-        --from-file=tls.crt="${CERTS_DIR}/server.crt" \
-        --from-file=tls.key="${CERTS_DIR}/server.key" \
-        --from-file=ca.crt="${CERTS_DIR}/ca.crt" \
-        --dry-run=client -o yaml | kubectl apply -f -
-
-    # Client CA secret for mTLS verification
-    kubectl -n "${NAMESPACE}" create secret generic openshell-server-client-ca \
-        --from-file=ca.crt="${CERTS_DIR}/client-ca.crt" \
-        --dry-run=client -o yaml | kubectl apply -f -
-
-    # JWT signing secret
-    kubectl -n "${NAMESPACE}" create secret generic openshell-sandbox-jwt-signing-secret \
-        --from-file=key="${CERTS_DIR}/jwt-signing-key" \
-        --dry-run=client -o yaml | kubectl apply -f -
-
-    log_info "PKI secrets created"
-}
-
-# Apply manifests
-apply_manifests() {
-    log_step "Applying Kubernetes manifests..."
-
-    # Apply RBAC
-    kubectl apply -f "${MANIFESTS_DIR}/02-rbac.yaml"
-    log_info "RBAC configured"
-
-    # Apply ConfigMap
-    kubectl apply -f "${MANIFESTS_DIR}/04-configmap.yaml"
-    log_info "ConfigMap created"
-
-    # Apply StatefulSet
-    kubectl apply -f "${MANIFESTS_DIR}/05-gateway-statefulset.yaml"
-    log_info "Gateway StatefulSet created"
-
-    # Apply Service
-    kubectl apply -f "${MANIFESTS_DIR}/06-service.yaml"
-    log_info "Service created"
-
-    # Apply SCC (OpenShift)
-    kubectl apply -f "${MANIFESTS_DIR}/08-openshell-scc.yaml"
-    log_info "SecurityContextConstraints created"
-
-    # Apply Route (OpenShift)
-    kubectl apply -f "${MANIFESTS_DIR}/07-route.yaml"
-    log_info "Route created"
-}
-
-# Wait for gateway to be ready
-wait_for_gateway() {
-    log_step "Waiting for gateway to be ready..."
-
-    kubectl -n "${NAMESPACE}" wait --for=condition=ready pod -l app.kubernetes.io/name=openshell --timeout=300s
-
-    log_info "Gateway is ready!"
-}
-
-# Display connection info
-display_connection_info() {
+# Display usage information
+display_info() {
     log_step "Deployment complete!"
     echo ""
-    log_info "Gateway pod:"
-    kubectl -n "${NAMESPACE}" get pods -l app.kubernetes.io/name=openshell
+    log_info "Gateway: ${GATEWAY_NAME}"
     echo ""
-    log_info "To connect to the gateway, run:"
+    log_info "Check status:"
+    echo "  openshell status"
     echo ""
-    echo "  # Port-forward to the gateway"
-    echo "  kubectl -n ${NAMESPACE} port-forward svc/openshell 8443:8443"
+    log_info "Create a sandbox:"
+    echo "  openshell sandbox create --name test"
     echo ""
-    echo "  # In another terminal, extract the CA certificate"
-    echo "  kubectl -n ${NAMESPACE} get secret openshell-server-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/openshell-ca.crt"
-    echo ""
-    echo "  # Configure the CLI with CA certificate"
-    echo "  openshell gateway add k8s --url https://localhost:8443 --ca /tmp/openshell-ca.crt"
-    echo ""
-    echo "  # Create a sandbox"
-    echo "  openshell sandbox create test"
-    echo ""
-    log_warn "Note: Self-signed certificates are used by default."
-    log_warn "For production, consider using cert-manager with Let's Encrypt."
-    echo ""
-    log_info "To view logs:"
-    echo "  kubectl -n ${NAMESPACE} logs -f -l app.kubernetes.io/name=openshell"
-    echo ""
-    log_info "To verify sandbox pods:"
-    echo "  kubectl -n ${NAMESPACE} get pods -l openshell.io/sandbox-id"
+    log_info "List sandboxes:"
+    echo "  openshell sandbox list"
     echo ""
 }
 
 # Main deployment flow
 main() {
     echo "=========================================="
-    echo "  OpenShell Kubernetes Deployment"
+    echo "  OpenShell Helm Deployment"
     echo "=========================================="
     echo ""
 
     check_prerequisites
     install_agent_sandbox
-    generate_certificates
-    create_namespace
-    create_pki_secrets
-    apply_manifests
-    wait_for_gateway
-    display_connection_info
+    setup_namespace
+    install_helm
+    wait_for_deployment
+    create_route
+    setup_cli
+    display_info
 }
 
 main "$@"
