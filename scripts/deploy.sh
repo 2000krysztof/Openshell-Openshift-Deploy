@@ -192,7 +192,7 @@ install_agent_sandbox() {
     fi
 
     log_info "Installing Agent Sandbox controller..."
-    kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/manifest.yaml
+    kubectl apply -f https://github.com/kubernetes-sigs/agent-sandbox/releases/latest/download/sandbox-with-extensions.yaml
 
     # Wait for controller to be ready
     log_info "Waiting for Agent Sandbox controller..."
